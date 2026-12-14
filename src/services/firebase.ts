@@ -23,15 +23,20 @@ import {
 } from 'firebase/firestore';
 import defaultConfig from '../../firebase-applet-config.json';
 
+function cleanConfigVal(val: unknown, fallback: string = ''): string {
+  const raw = typeof val === 'string' && val.trim().length > 0 ? val : fallback;
+  return raw.trim().replace(/^["']|["']$/g, '');
+}
+
 // Support both compiled firebase-applet-config.json and VITE_ environment variables on Vercel
-const firebaseConfig = {
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || defaultConfig.projectId,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || defaultConfig.appId,
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || defaultConfig.apiKey,
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || defaultConfig.authDomain,
-  firestoreDatabaseId: import.meta.env.VITE_FIRESTORE_DATABASE_ID || defaultConfig.firestoreDatabaseId || '(default)',
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || defaultConfig.storageBucket,
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || defaultConfig.messagingSenderId
+export const firebaseConfig = {
+  projectId: cleanConfigVal(import.meta.env.VITE_FIREBASE_PROJECT_ID, defaultConfig.projectId),
+  appId: cleanConfigVal(import.meta.env.VITE_FIREBASE_APP_ID, defaultConfig.appId),
+  apiKey: cleanConfigVal(import.meta.env.VITE_FIREBASE_API_KEY, defaultConfig.apiKey),
+  authDomain: cleanConfigVal(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN, defaultConfig.authDomain),
+  firestoreDatabaseId: cleanConfigVal(import.meta.env.VITE_FIRESTORE_DATABASE_ID, defaultConfig.firestoreDatabaseId || '(default)'),
+  storageBucket: cleanConfigVal(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET, defaultConfig.storageBucket),
+  messagingSenderId: cleanConfigVal(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID, defaultConfig.messagingSenderId)
 };
 
 // Initialize Firebase App
@@ -48,24 +53,71 @@ setPersistence(auth, browserLocalPersistence).catch((err) => {
 // Initialize Cloud Firestore with specified database ID
 export const db: Firestore = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
+// Structured Firestore Error Diagnostics
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo: auth.currentUser?.providerData?.map(provider => ({
+        providerId: provider.providerId,
+        email: provider.email,
+      })) || []
+    },
+    operationType,
+    path
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
 // Test connection on boot according to skill guidelines
 export async function testConnection(): Promise<boolean> {
   try {
-    await getDocFromServer(doc(db, 'app_data', 'cantus_store'));
+    await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error: any) {
-    if (error?.message?.includes('the client is offline')) {
-      console.warn('[Firestore] Client is offline. Please check network/Firebase configuration.');
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('[Firestore] Please check your Firebase configuration (client is offline).');
     }
     return false;
   }
 }
+testConnection();
 
 // -------------------------------------------------------------
 // USERNAME TO TECHNICAL EMAIL MAPPING
 // -------------------------------------------------------------
-// Deterministic internal domain mapping for Firebase Authentication
-// Ensures user only sees and enters "username" in UI while Firebase Auth securely validates passwords
 export const INTERNAL_AUTH_DOMAIN = '@cantus.local';
 
 export function usernameToEmail(username: string): string {
@@ -91,7 +143,7 @@ export function emailToUsername(email: string | null | undefined): string {
 export const SESSION_STORAGE_KEY = 'cantus_auth_session';
 export const REMEMBERED_CRED_KEY = 'cantus_auth_remembered_cred';
 
-function encodeCred(data: { u: string; p: string }): string {
+function encodeCred(data: { u: string; p: string; projectId?: string }): string {
   try {
     return btoa(unescape(encodeURIComponent(JSON.stringify(data))));
   } catch {
@@ -99,7 +151,7 @@ function encodeCred(data: { u: string; p: string }): string {
   }
 }
 
-function decodeCred(str: string): { u: string; p: string } | null {
+function decodeCred(str: string): { u: string; p: string; projectId?: string } | null {
   try {
     const json = decodeURIComponent(escape(atob(str)));
     return JSON.parse(json);
@@ -112,7 +164,7 @@ function decodeCred(str: string): { u: string; p: string } | null {
   }
 }
 
-export function getSavedSession(): { username: string; displayName: string; rememberMe: boolean } | null {
+export function getSavedSession(): { username: string; displayName: string; rememberMe: boolean; projectId?: string } | null {
   try {
     const local = localStorage.getItem(SESSION_STORAGE_KEY);
     if (local) return JSON.parse(local);
@@ -128,7 +180,7 @@ export async function loginWithUsername(
   username: string, 
   password: string, 
   rememberMe: boolean = true
-): Promise<{ username: string; displayName: string }> {
+): Promise<{ username: string; displayName: string; uid: string }> {
   const cleanUsername = username.trim().toLowerCase();
   const technicalEmail = usernameToEmail(cleanUsername);
 
@@ -144,19 +196,21 @@ export async function loginWithUsername(
 
   const resultUser = {
     username: cleanUsername,
-    displayName: cleanUsername === 'admin' ? 'Ban Quản Trị' : (user.displayName || cleanUsername)
+    displayName: cleanUsername === 'admin' ? 'Ban Quản Trị' : (user.displayName || cleanUsername),
+    uid: user.uid
   };
 
   const sessionData = {
     username: cleanUsername,
     displayName: resultUser.displayName,
     rememberMe,
+    projectId: firebaseConfig.projectId,
     savedAt: Date.now()
   };
 
   if (rememberMe) {
     localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(sessionData));
-    localStorage.setItem(REMEMBERED_CRED_KEY, encodeCred({ u: cleanUsername, p: password }));
+    localStorage.setItem(REMEMBERED_CRED_KEY, encodeCred({ u: cleanUsername, p: password, projectId: firebaseConfig.projectId }));
     localStorage.setItem('cantus_saved_username', cleanUsername);
     localStorage.setItem('cantus_remember_me', 'true');
   } else {
@@ -169,17 +223,18 @@ export async function loginWithUsername(
   return resultUser;
 }
 
-export async function tryAutoLogin(): Promise<{ username: string; displayName: string } | null> {
-  // 1. If Firebase Auth already has active currentUser (e.g. from IndexedDB)
+export async function tryAutoLogin(): Promise<{ username: string; displayName: string; uid: string } | null> {
+  // 1. If Firebase Auth already has an active authenticated currentUser
   if (auth.currentUser && auth.currentUser.email) {
     const cleanUsername = emailToUsername(auth.currentUser.email);
     return {
       username: cleanUsername,
-      displayName: cleanUsername === 'admin' ? 'Ban Quản Trị' : (auth.currentUser.displayName || cleanUsername)
+      displayName: cleanUsername === 'admin' ? 'Ban Quản Trị' : (auth.currentUser.displayName || cleanUsername),
+      uid: auth.currentUser.uid
     };
   }
 
-  // 2. Check if remembered credentials exist in localStorage (user checked "Ghi nhớ đăng nhập")
+  // 2. Attempt REAL Firebase sign-in using remembered credentials (if user enabled "Ghi nhớ đăng nhập")
   const savedCredStr = localStorage.getItem(REMEMBERED_CRED_KEY);
   if (savedCredStr) {
     const cred = decodeCred(savedCredStr);
@@ -188,10 +243,15 @@ export async function tryAutoLogin(): Promise<{ username: string; displayName: s
         console.log('[Firebase Auth] Khôi phục phiên đăng nhập từ ghi nhớ...');
         return await loginWithUsername(cred.u, cred.p, true);
       } catch (err: any) {
-        console.warn('[Firebase Auth] Tự động đăng nhập từ bộ nhớ thất bại:', err);
+        console.warn('[Firebase Auth] Tự động đăng nhập thất bại:', err);
         const code = err?.code || '';
-        // If password was changed or user no longer valid, clear stale credentials
-        if (code === 'auth/wrong-password' || code === 'auth/user-not-found' || code === 'auth/invalid-credential') {
+        if (
+          code === 'auth/wrong-password' ||
+          code === 'auth/user-not-found' ||
+          code === 'auth/invalid-credential' ||
+          code === 'auth/invalid-email' ||
+          code === 'auth/operation-not-allowed'
+        ) {
           localStorage.removeItem(REMEMBERED_CRED_KEY);
           localStorage.removeItem(SESSION_STORAGE_KEY);
         }
@@ -199,15 +259,8 @@ export async function tryAutoLogin(): Promise<{ username: string; displayName: s
     }
   }
 
-  // 3. Fallback to saved session representation if exists
-  const saved = getSavedSession();
-  if (saved && saved.rememberMe) {
-    return {
-      username: saved.username,
-      displayName: saved.displayName
-    };
-  }
-
+  // Never fake a logged-in session without a real Firebase Auth user:
+  // Firestore Security Rules require request.auth != null for real-time Cloud sync.
   return null;
 }
 
@@ -238,7 +291,10 @@ export async function changeCurrentUserPassword(currentPassword: string, newPass
   if (savedCredStr) {
     const cred = decodeCred(savedCredStr);
     if (cred) {
-      localStorage.setItem(REMEMBERED_CRED_KEY, encodeCred({ u: cred.u, p: newPassword }));
+      localStorage.setItem(
+        REMEMBERED_CRED_KEY,
+        encodeCred({ u: cred.u, p: newPassword, projectId: firebaseConfig.projectId })
+      );
     }
   }
 }
@@ -247,32 +303,39 @@ export async function changeCurrentUserPassword(currentPassword: string, newPass
 // FIRESTORE APP DATA PERSISTENCE
 // -------------------------------------------------------------
 
+const APP_DATA_COLLECTION = 'app_data';
 const APP_DATA_DOC = 'cantus_store';
+const APP_DATA_PATH = `${APP_DATA_COLLECTION}/${APP_DATA_DOC}`;
 
 export async function loadAppDataFromFirestore(): Promise<{ masses?: any[]; songs?: any[]; sheets?: any[] } | null> {
+  if (!auth.currentUser) {
+    handleFirestoreError(new Error('Chưa xác thực tài khoản Firebase (auth.currentUser is null)'), OperationType.GET, APP_DATA_PATH);
+  }
   try {
-    const docRef = doc(db, 'app_data', APP_DATA_DOC);
+    const docRef = doc(db, APP_DATA_COLLECTION, APP_DATA_DOC);
     const snap = await getDoc(docRef);
 
     if (snap.exists()) {
       const data = snap.data();
       return {
-        masses: data.masses || [],
-        songs: data.songs || [],
-        sheets: data.sheets || []
+        masses: Array.isArray(data.masses) ? data.masses : [],
+        songs: Array.isArray(data.songs) ? data.songs : [],
+        sheets: Array.isArray(data.sheets) ? data.sheets : []
       };
     }
-  } catch (error: any) {
-    console.error('[Firestore] Failed to load app data:', error);
-    throw error;
+  } catch (error: unknown) {
+    handleFirestoreError(error, OperationType.GET, APP_DATA_PATH);
   }
   return null;
 }
 
 // Direct authoritative server fetch bypassing any local client cache
 export async function forceReloadAppDataFromFirestore(): Promise<{ masses?: any[]; songs?: any[]; sheets?: any[] } | null> {
+  if (!auth.currentUser) {
+    handleFirestoreError(new Error('Chưa xác thực tài khoản Firebase (auth.currentUser is null)'), OperationType.GET, APP_DATA_PATH);
+  }
   try {
-    const docRef = doc(db, 'app_data', APP_DATA_DOC);
+    const docRef = doc(db, APP_DATA_COLLECTION, APP_DATA_DOC);
     const snap = await getDocFromServer(docRef);
     if (snap.exists()) {
       const data = snap.data();
@@ -282,9 +345,8 @@ export async function forceReloadAppDataFromFirestore(): Promise<{ masses?: any[
         sheets: Array.isArray(data?.sheets) ? data.sheets : []
       };
     }
-  } catch (error: any) {
-    console.warn('[Firestore] forceReload from server warning, falling back to cached getDoc:', error);
-    return loadAppDataFromFirestore();
+  } catch (error: unknown) {
+    handleFirestoreError(error, OperationType.GET, APP_DATA_PATH);
   }
   return null;
 }
@@ -293,7 +355,14 @@ export function subscribeToAppData(
   onData: (data: { masses: any[]; songs: any[]; sheets: any[] } | null) => void,
   onError?: (err: any) => void
 ): () => void {
-  const docRef = doc(db, 'app_data', APP_DATA_DOC);
+  if (!auth.currentUser) {
+    if (onError) {
+      onError(new Error('Chưa xác thực phiên Firebase. Vui lòng đăng nhập lại để đồng bộ Cloud.'));
+    }
+    return () => {};
+  }
+
+  const docRef = doc(db, APP_DATA_COLLECTION, APP_DATA_DOC);
   return onSnapshot(
     docRef,
     (snap) => {
@@ -309,17 +378,22 @@ export function subscribeToAppData(
       }
     },
     (error) => {
-      console.error('[Firestore onSnapshot Error]:', error);
-      if (onError) onError(error);
+      try {
+        handleFirestoreError(error, OperationType.GET, APP_DATA_PATH);
+      } catch (wrappedErr) {
+        if (onError) onError(wrappedErr);
+      }
     }
   );
 }
 
 export async function saveAppDataToFirestore(payload: { masses?: any[]; songs?: any[]; sheets?: any[] }): Promise<void> {
+  if (!auth.currentUser) {
+    handleFirestoreError(new Error('Chưa xác thực phiên Firebase. Vui lòng đăng nhập lại để lưu lên Cloud.'), OperationType.WRITE, APP_DATA_PATH);
+  }
   try {
-    const docRef = doc(db, 'app_data', APP_DATA_DOC);
+    const docRef = doc(db, APP_DATA_COLLECTION, APP_DATA_DOC);
     // Firestore setDoc throws an error if any field in the document or arrays is undefined.
-    // Serializing through JSON strips all undefined values safely and ensures clean Firestore schema.
     const sanitized = JSON.parse(
       JSON.stringify({
         masses: payload.masses ?? [],
@@ -329,9 +403,8 @@ export async function saveAppDataToFirestore(payload: { masses?: any[]; songs?: 
       })
     );
     await setDoc(docRef, sanitized);
-  } catch (error: any) {
-    console.error('[Firestore] Failed to save app data:', error);
-    throw error;
+  } catch (error: unknown) {
+    handleFirestoreError(error, OperationType.WRITE, APP_DATA_PATH);
   }
 }
 

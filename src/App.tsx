@@ -45,10 +45,11 @@ import { onAuthStateChanged } from 'firebase/auth';
 
 export default function App() {
   // Authentication & User Session State
-  const [currentUser, setCurrentUser] = useState<{ username: string; displayName?: string } | null>(null);
+  const [currentUser, setCurrentUser] = useState<{ username: string; displayName?: string; uid?: string } | null>(null);
   const [isCheckingAuth, setIsCheckingAuth] = useState<boolean>(true);
   const [isCloudSynced, setIsCloudSynced] = useState<boolean>(false);
   const [syncStatus, setSyncStatus] = useState<'IDLE' | 'SYNCING' | 'SAVED' | 'ERROR'>('IDLE');
+  const [syncErrorMsg, setSyncErrorMsg] = useState<string | null>(null);
 
   // App Data State (Synchronized with Cloud Firestore)
   const [masses, setMasses] = useState<MassEvent[]>(() => {
@@ -84,16 +85,16 @@ export default function App() {
         const username = emailToUsername(firebaseUser.email);
         setCurrentUser({
           username,
-          displayName: username === 'admin' ? 'Ban Quản Trị' : (firebaseUser.displayName || username)
+          displayName: username === 'admin' ? 'Ban Quản Trị' : (firebaseUser.displayName || username),
+          uid: firebaseUser.uid
         });
         setIsCheckingAuth(false);
       } else {
-        // If Firebase Auth returns null (initial load before restore or iframe partitioned storage),
-        // check if user enabled "Ghi nhớ đăng nhập" and attempt automatic background restoration!
+        // Attempt real Firebase sign-in if user enabled "Ghi nhớ đăng nhập"
         try {
           const autoUser = await tryAutoLogin();
           if (!isMounted) return;
-          if (autoUser) {
+          if (autoUser && auth.currentUser) {
             setCurrentUser(autoUser);
           } else {
             setCurrentUser(null);
@@ -119,9 +120,21 @@ export default function App() {
     };
   }, []);
 
+  // Format readable Vietnamese sync error message
+  const formatSyncError = (err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err || '');
+    if (raw.includes('permission') || raw.includes('PERMISSION_DENIED') || raw.includes('auth.currentUser')) {
+      return 'Phiên đăng nhập Cloud chưa hợp lệ hoặc hết hạn. Hãy bấm "Đăng nhập lại" để đồng bộ.';
+    }
+    if (raw.includes('offline') || raw.includes('network') || raw.includes('unavailable')) {
+      return 'Không thể kết nối Cloud Firestore (kiểm tra mạng hoặc thử đồng bộ lại).';
+    }
+    return 'Không thể đồng bộ dữ liệu lên Cloud Firestore. Vui lòng thử lại hoặc đăng nhập lại.';
+  };
+
   // Real-Time Cloud Firestore Sync (Authoritative Multi-Device Live Sync)
   useEffect(() => {
-    if (!currentUser) {
+    if (!currentUser || !auth.currentUser) {
       setIsCloudSynced(false);
       return;
     }
@@ -155,6 +168,7 @@ export default function App() {
           localStorage.setItem('cantus_so_tay_sheets', JSON.stringify(cloudData.sheets));
           setIsCloudSynced(true);
           setSyncStatus('SAVED');
+          setSyncErrorMsg(null);
         } else {
           // Document does not exist in Firestore yet: seed default initial data once
           try {
@@ -174,11 +188,14 @@ export default function App() {
             localStorage.setItem('cantus_so_tay_masses', JSON.stringify(INITIAL_MASSES));
             localStorage.setItem('cantus_so_tay_songs', JSON.stringify(INITIAL_SONGS));
             localStorage.setItem('cantus_so_tay_sheets', JSON.stringify(INITIAL_SHEETS));
+            setSyncStatus('SAVED');
+            setSyncErrorMsg(null);
           } catch (seedErr) {
             console.warn('[Firestore] Seed warning:', seedErr);
+            setSyncStatus('ERROR');
+            setSyncErrorMsg(formatSyncError(seedErr));
           } finally {
             setIsCloudSynced(true);
-            setSyncStatus('SAVED');
           }
         }
       },
@@ -187,6 +204,7 @@ export default function App() {
         clearTimeout(syncTimeout);
         setIsCloudSynced(true);
         setSyncStatus('ERROR');
+        setSyncErrorMsg(formatSyncError(err));
       }
     );
 
@@ -195,7 +213,7 @@ export default function App() {
       clearTimeout(syncTimeout);
       unsubscribe();
     };
-  }, [currentUser]);
+  }, [currentUser?.uid]);
 
   // Immediate Commit Helper to State & Cloud Firestore (Zero delay, Authoritative persistence)
   const commitAppData = async (newMasses: MassEvent[], newSongs: Song[], newSheets: SheetArchive[]) => {
@@ -210,12 +228,13 @@ export default function App() {
     if (currentUser) {
       try {
         setSyncStatus('SYNCING');
+        setSyncErrorMsg(null);
         await saveAppDataToFirestore({ masses: newMasses, songs: newSongs, sheets: newSheets });
         setSyncStatus('SAVED');
       } catch (err) {
         console.error('[Data] Commit to Firestore failed:', err);
         setSyncStatus('ERROR');
-        throw err;
+        setSyncErrorMsg(formatSyncError(err));
       }
     }
   };
@@ -224,6 +243,7 @@ export default function App() {
   const handleForceReloadCloud = async () => {
     try {
       setSyncStatus('SYNCING');
+      setSyncErrorMsg(null);
       const data = await forceReloadAppDataFromFirestore();
       if (data) {
         dataRef.current = {
@@ -242,6 +262,7 @@ export default function App() {
     } catch (e) {
       console.error('[Sync] Force reload error:', e);
       setSyncStatus('ERROR');
+      setSyncErrorMsg(formatSyncError(e));
     }
   };
 
@@ -254,6 +275,7 @@ export default function App() {
     } finally {
       setCurrentUser(null);
       setIsCloudSynced(false);
+      setSyncErrorMsg(null);
       localStorage.removeItem('cantus_so_tay_masses');
       localStorage.removeItem('cantus_so_tay_songs');
       localStorage.removeItem('cantus_so_tay_sheets');
@@ -383,7 +405,10 @@ export default function App() {
     return (
       <LoginView
         onLoginSuccess={(user) => {
-          setCurrentUser(user);
+          setCurrentUser({
+            ...user,
+            uid: auth.currentUser?.uid
+          });
         }}
       />
     );
@@ -572,6 +597,32 @@ export default function App() {
           </div>
         </div>
       </div>
+
+      {/* Actionable Cloud Sync Error Banner (Only shown when a real sync failure occurs) */}
+      {syncStatus === 'ERROR' && syncErrorMsg && (
+        <div className="shrink-0 bg-rose-50 border-b border-rose-200 px-3 sm:px-6 lg:px-8 py-1.5 text-xs text-rose-900">
+          <div className="max-w-[1650px] mx-auto flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-semibold">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>{syncErrorMsg}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={handleForceReloadCloud}
+                className="px-2.5 py-1 rounded-lg bg-white border border-rose-300 text-rose-800 hover:bg-rose-100 font-bold text-[11px] cursor-pointer"
+              >
+                Thử đồng bộ lại
+              </button>
+              <button
+                onClick={handleLogout}
+                className="px-2.5 py-1 rounded-lg bg-rose-700 text-white hover:bg-rose-800 font-bold text-[11px] cursor-pointer"
+              >
+                Đăng nhập lại
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Main Workspace Area - No vertical page scroll */}
       <main className="flex-1 w-full max-w-[1680px] mx-auto px-1 sm:px-6 lg:px-8 py-1 sm:py-2.5 flex flex-col min-h-0 overflow-hidden pb-14 md:pb-1">
