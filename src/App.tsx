@@ -38,14 +38,13 @@ import {
   saveAppDataToFirestore, 
   subscribeToAppData,
   forceReloadAppDataFromFirestore,
-  emailToUsername,
-  tryAutoLogin
+  emailToUsername
 } from './services/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 
 export default function App() {
   // Authentication & User Session State
-  const [currentUser, setCurrentUser] = useState<{ username: string; displayName?: string; uid?: string } | null>(null);
+  const [currentUser, setCurrentUser] = useState<{ username: string; displayName?: string; uid?: string; email?: string } | null>(null);
   const [isCheckingAuth, setIsCheckingAuth] = useState<boolean>(true);
   const [isCloudSynced, setIsCloudSynced] = useState<boolean>(false);
   const [syncStatus, setSyncStatus] = useState<'IDLE' | 'SYNCING' | 'SAVED' | 'ERROR'>('IDLE');
@@ -73,45 +72,27 @@ export default function App() {
     dataRef.current = { masses, songs, sheets };
   }, [masses, songs, sheets]);
 
-  // Check Session on App Launch (Persistent Firebase Auth Session with Auto-Restore)
+  // Check Session on App Launch (Persistent Firebase Auth Session)
   useEffect(() => {
     let isMounted = true;
     setIsCheckingAuth(true);
 
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       if (!isMounted) return;
 
       if (firebaseUser) {
         const username = emailToUsername(firebaseUser.email);
         setCurrentUser({
           username,
-          displayName: username === 'admin' ? 'Ban Quản Trị' : (firebaseUser.displayName || username),
-          uid: firebaseUser.uid
+          displayName: firebaseUser.displayName || username,
+          uid: firebaseUser.uid,
+          email: firebaseUser.email || undefined
         });
-        setIsCheckingAuth(false);
       } else {
-        // Attempt real Firebase sign-in if user enabled "Ghi nhớ đăng nhập"
-        try {
-          const autoUser = await tryAutoLogin();
-          if (!isMounted) return;
-          if (autoUser && auth.currentUser) {
-            setCurrentUser(autoUser);
-          } else {
-            setCurrentUser(null);
-            setIsCloudSynced(false);
-          }
-        } catch (autoErr) {
-          console.warn('[Auth] Auto-restore session error:', autoErr);
-          if (isMounted) {
-            setCurrentUser(null);
-            setIsCloudSynced(false);
-          }
-        } finally {
-          if (isMounted) {
-            setIsCheckingAuth(false);
-          }
-        }
+        setCurrentUser(null);
+        setIsCloudSynced(false);
       }
+      setIsCheckingAuth(false);
     });
 
     return () => {
@@ -407,7 +388,8 @@ export default function App() {
         onLoginSuccess={(user) => {
           setCurrentUser({
             ...user,
-            uid: auth.currentUser?.uid
+            uid: auth.currentUser?.uid,
+            email: user.email || auth.currentUser?.email || undefined
           });
         }}
       />
@@ -664,6 +646,7 @@ export default function App() {
         {activeTab === 'SETTINGS' && (
           <SettingsModule
             userEmail={currentUser.username}
+            authEmail={currentUser.email || auth.currentUser?.email || undefined}
             masses={masses}
             songs={songs}
             sheets={sheets}

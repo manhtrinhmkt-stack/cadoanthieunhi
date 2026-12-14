@@ -28,15 +28,15 @@ function cleanConfigVal(val: unknown, fallback: string = ''): string {
   return raw.trim().replace(/^["']|["']$/g, '');
 }
 
-// Support both compiled firebase-applet-config.json and VITE_ environment variables on Vercel
+// Always prioritize authoritative firebase-applet-config.json (prevents stale VITE_FIREBASE_* env overrides from old projects)
 export const firebaseConfig = {
-  projectId: cleanConfigVal(import.meta.env.VITE_FIREBASE_PROJECT_ID, defaultConfig.projectId),
-  appId: cleanConfigVal(import.meta.env.VITE_FIREBASE_APP_ID, defaultConfig.appId),
-  apiKey: cleanConfigVal(import.meta.env.VITE_FIREBASE_API_KEY, defaultConfig.apiKey),
-  authDomain: cleanConfigVal(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN, defaultConfig.authDomain),
-  firestoreDatabaseId: cleanConfigVal(import.meta.env.VITE_FIRESTORE_DATABASE_ID, defaultConfig.firestoreDatabaseId || '(default)'),
-  storageBucket: cleanConfigVal(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET, defaultConfig.storageBucket),
-  messagingSenderId: cleanConfigVal(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID, defaultConfig.messagingSenderId)
+  projectId: cleanConfigVal(defaultConfig.projectId, import.meta.env.VITE_FIREBASE_PROJECT_ID),
+  appId: cleanConfigVal(defaultConfig.appId, import.meta.env.VITE_FIREBASE_APP_ID),
+  apiKey: cleanConfigVal(defaultConfig.apiKey, import.meta.env.VITE_FIREBASE_API_KEY),
+  authDomain: cleanConfigVal(defaultConfig.authDomain, import.meta.env.VITE_FIREBASE_AUTH_DOMAIN),
+  firestoreDatabaseId: cleanConfigVal(defaultConfig.firestoreDatabaseId, import.meta.env.VITE_FIRESTORE_DATABASE_ID || '(default)'),
+  storageBucket: cleanConfigVal(defaultConfig.storageBucket, import.meta.env.VITE_FIREBASE_STORAGE_BUCKET),
+  messagingSenderId: cleanConfigVal(defaultConfig.messagingSenderId, import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID)
 };
 
 // Initialize Firebase App
@@ -116,9 +116,48 @@ export async function testConnection(): Promise<boolean> {
 testConnection();
 
 // -------------------------------------------------------------
-// USERNAME TO TECHNICAL EMAIL MAPPING
+// USERNAME TO TECHNICAL EMAIL MAPPING (SHORT USERNAME SUPPORT)
 // -------------------------------------------------------------
 export const INTERNAL_AUTH_DOMAIN = '@cantus.local';
+export const AUTH_CANDIDATE_DOMAINS = [
+  '@cantus.local',
+  '@cantus.com',
+  '@cantus.app',
+  '@gmail.com'
+] as const;
+
+function getStorage(type: 'local' | 'session'): Storage | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    return type === 'local' ? window.localStorage : window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageGet(type: 'local' | 'session', key: string): string | null {
+  try {
+    return getStorage(type)?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(type: 'local' | 'session', key: string, value: string): void {
+  try {
+    getStorage(type)?.setItem(key, value);
+  } catch (err) {
+    console.warn('[Storage] Write skipped:', key, err);
+  }
+}
+
+function safeStorageRemove(type: 'local' | 'session', key: string): void {
+  try {
+    getStorage(type)?.removeItem(key);
+  } catch {
+    // ignore storage errors in restricted iframes
+  }
+}
 
 export function usernameToEmail(username: string): string {
   const clean = username.trim().toLowerCase();
@@ -128,12 +167,22 @@ export function usernameToEmail(username: string): string {
   return `${clean}${INTERNAL_AUTH_DOMAIN}`;
 }
 
+export function getCandidateEmails(username: string): string[] {
+  const clean = username.trim().toLowerCase();
+  if (!clean) return [];
+  if (clean.includes('@')) {
+    return [clean];
+  }
+  return AUTH_CANDIDATE_DOMAINS.map((domain) => `${clean}${domain}`);
+}
+
 export function emailToUsername(email: string | null | undefined): string {
   if (!email) return 'admin';
-  if (email.endsWith(INTERNAL_AUTH_DOMAIN)) {
-    return email.slice(0, -INTERNAL_AUTH_DOMAIN.length);
+  const clean = email.trim().toLowerCase();
+  if (clean.endsWith(INTERNAL_AUTH_DOMAIN)) {
+    return clean.slice(0, -INTERNAL_AUTH_DOMAIN.length);
   }
-  return email.split('@')[0];
+  return clean.includes('@') ? clean.split('@')[0] : clean;
 }
 
 // -------------------------------------------------------------
@@ -166,9 +215,9 @@ function decodeCred(str: string): { u: string; p: string; projectId?: string } |
 
 export function getSavedSession(): { username: string; displayName: string; rememberMe: boolean; projectId?: string } | null {
   try {
-    const local = localStorage.getItem(SESSION_STORAGE_KEY);
+    const local = safeStorageGet('local', SESSION_STORAGE_KEY);
     if (local) return JSON.parse(local);
-    const session = sessionStorage.getItem(SESSION_STORAGE_KEY);
+    const session = safeStorageGet('session', SESSION_STORAGE_KEY);
     if (session) return JSON.parse(session);
   } catch (e) {
     console.warn('[Firebase Auth] Error reading saved session:', e);
@@ -177,12 +226,16 @@ export function getSavedSession(): { username: string; displayName: string; reme
 }
 
 export async function loginWithUsername(
-  username: string, 
-  password: string, 
+  username: string,
+  password: string,
   rememberMe: boolean = true
-): Promise<{ username: string; displayName: string; uid: string }> {
-  const cleanUsername = username.trim().toLowerCase();
-  const technicalEmail = usernameToEmail(cleanUsername);
+): Promise<{ username: string; displayName: string; uid: string; email: string }> {
+  const candidates = getCandidateEmails(username);
+  if (candidates.length === 0) {
+    const err: any = new Error('Vui lòng nhập tên đăng nhập.');
+    err.code = 'auth/invalid-email';
+    throw err;
+  }
 
   // Set persistent session according to user's "Ghi nhớ đăng nhập" choice
   try {
@@ -191,53 +244,98 @@ export async function loginWithUsername(
     console.warn('[Firebase Auth] Persistence configuration error:', persErr);
   }
 
-  const credential = await signInWithEmailAndPassword(auth, technicalEmail, password);
+  let credential = null;
+  let matchedEmail = candidates[0];
+  let lastError: any = null;
+
+  for (const candidateEmail of candidates) {
+    try {
+      credential = await signInWithEmailAndPassword(auth, candidateEmail, password);
+      matchedEmail = credential.user.email || candidateEmail;
+      break;
+    } catch (err: any) {
+      lastError = err;
+      const code = err?.code || '';
+      const isRetryableCredError =
+        code === 'auth/invalid-credential' ||
+        code === 'auth/user-not-found' ||
+        code === 'auth/wrong-password';
+
+      if (!isRetryableCredError) {
+        throw err;
+      }
+    }
+  }
+
+  if (!credential) {
+    if (lastError && typeof lastError === 'object') {
+      lastError.attemptedEmails = candidates;
+    }
+    throw lastError || new Error('Đăng nhập thất bại.');
+  }
+
   const user = credential.user;
+  const shortUsername = emailToUsername(matchedEmail);
+  safeStorageRemove('local', 'cantus_last_email_domain');
 
   const resultUser = {
-    username: cleanUsername,
-    displayName: cleanUsername === 'admin' ? 'Ban Quản Trị' : (user.displayName || cleanUsername),
-    uid: user.uid
+    username: shortUsername,
+    displayName: shortUsername === 'admin' ? 'Ban Quản Trị' : (user.displayName || shortUsername),
+    uid: user.uid,
+    email: matchedEmail
   };
 
   const sessionData = {
-    username: cleanUsername,
+    username: shortUsername,
+    email: matchedEmail,
     displayName: resultUser.displayName,
     rememberMe,
     projectId: firebaseConfig.projectId,
     savedAt: Date.now()
   };
 
+  // Always save short username without @... for convenience
+  safeStorageSet('local', 'cantus_saved_username', shortUsername);
+
   if (rememberMe) {
-    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(sessionData));
-    localStorage.setItem(REMEMBERED_CRED_KEY, encodeCred({ u: cleanUsername, p: password, projectId: firebaseConfig.projectId }));
-    localStorage.setItem('cantus_saved_username', cleanUsername);
-    localStorage.setItem('cantus_remember_me', 'true');
+    safeStorageSet('local', SESSION_STORAGE_KEY, JSON.stringify(sessionData));
+    safeStorageSet(
+      'local',
+      REMEMBERED_CRED_KEY,
+      encodeCred({ u: matchedEmail, p: password, projectId: firebaseConfig.projectId })
+    );
+    safeStorageSet('local', 'cantus_remember_me', 'true');
   } else {
-    sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(sessionData));
-    localStorage.removeItem(SESSION_STORAGE_KEY);
-    localStorage.removeItem(REMEMBERED_CRED_KEY);
-    localStorage.setItem('cantus_remember_me', 'false');
+    safeStorageSet('session', SESSION_STORAGE_KEY, JSON.stringify(sessionData));
+    safeStorageRemove('local', SESSION_STORAGE_KEY);
+    safeStorageRemove('local', REMEMBERED_CRED_KEY);
+    safeStorageSet('local', 'cantus_remember_me', 'false');
   }
 
   return resultUser;
 }
 
-export async function tryAutoLogin(): Promise<{ username: string; displayName: string; uid: string } | null> {
+export async function tryAutoLogin(): Promise<{ username: string; displayName: string; uid: string; email?: string } | null> {
   // 1. If Firebase Auth already has an active authenticated currentUser
   if (auth.currentUser && auth.currentUser.email) {
     const cleanUsername = emailToUsername(auth.currentUser.email);
     return {
       username: cleanUsername,
       displayName: cleanUsername === 'admin' ? 'Ban Quản Trị' : (auth.currentUser.displayName || cleanUsername),
-      uid: auth.currentUser.uid
+      uid: auth.currentUser.uid,
+      email: auth.currentUser.email
     };
   }
 
   // 2. Attempt REAL Firebase sign-in using remembered credentials (if user enabled "Ghi nhớ đăng nhập")
-  const savedCredStr = localStorage.getItem(REMEMBERED_CRED_KEY);
+  const savedCredStr = safeStorageGet('local', REMEMBERED_CRED_KEY);
   if (savedCredStr) {
     const cred = decodeCred(savedCredStr);
+    if (cred && cred.projectId && cred.projectId !== firebaseConfig.projectId) {
+      safeStorageRemove('local', REMEMBERED_CRED_KEY);
+      safeStorageRemove('local', SESSION_STORAGE_KEY);
+      return null;
+    }
     if (cred && cred.u && cred.p) {
       try {
         console.log('[Firebase Auth] Khôi phục phiên đăng nhập từ ghi nhớ...');
@@ -252,8 +350,8 @@ export async function tryAutoLogin(): Promise<{ username: string; displayName: s
           code === 'auth/invalid-email' ||
           code === 'auth/operation-not-allowed'
         ) {
-          localStorage.removeItem(REMEMBERED_CRED_KEY);
-          localStorage.removeItem(SESSION_STORAGE_KEY);
+          safeStorageRemove('local', REMEMBERED_CRED_KEY);
+          safeStorageRemove('local', SESSION_STORAGE_KEY);
         }
       }
     }
@@ -265,13 +363,9 @@ export async function tryAutoLogin(): Promise<{ username: string; displayName: s
 }
 
 export async function logoutUser(): Promise<void> {
-  try {
-    localStorage.removeItem(SESSION_STORAGE_KEY);
-    localStorage.removeItem(REMEMBERED_CRED_KEY);
-    sessionStorage.removeItem(SESSION_STORAGE_KEY);
-  } catch (e) {
-    console.warn('[Auth] Error clearing storage on logout:', e);
-  }
+  safeStorageRemove('local', SESSION_STORAGE_KEY);
+  safeStorageRemove('local', REMEMBERED_CRED_KEY);
+  safeStorageRemove('session', SESSION_STORAGE_KEY);
   await signOut(auth);
 }
 
@@ -287,13 +381,14 @@ export async function changeCurrentUserPassword(currentPassword: string, newPass
   await updatePassword(user, newPassword);
 
   // If credentials were remembered, update with new password so auto-login continues working
-  const savedCredStr = localStorage.getItem(REMEMBERED_CRED_KEY);
+  const savedCredStr = safeStorageGet('local', REMEMBERED_CRED_KEY);
   if (savedCredStr) {
     const cred = decodeCred(savedCredStr);
     if (cred) {
-      localStorage.setItem(
+      safeStorageSet(
+        'local',
         REMEMBERED_CRED_KEY,
-        encodeCred({ u: cred.u, p: newPassword, projectId: firebaseConfig.projectId })
+        encodeCred({ u: user.email, p: newPassword, projectId: firebaseConfig.projectId })
       );
     }
   }

@@ -12,10 +12,10 @@ import {
   FileSpreadsheet
 } from 'lucide-react';
 import { MassEvent, Song, SheetArchive } from '../types/cantus';
-import { changeCurrentUserPassword } from '../services/firebase';
 
 interface SettingsModuleProps {
   userEmail?: string;
+  authEmail?: string;
   masses: MassEvent[];
   songs: Song[];
   sheets: SheetArchive[];
@@ -24,7 +24,8 @@ interface SettingsModuleProps {
 }
 
 export const SettingsModule: React.FC<SettingsModuleProps> = ({
-  userEmail = 'ng.manhtrinh@gmail.com',
+  userEmail = 'admin',
+  authEmail,
   masses,
   songs,
   sheets,
@@ -139,8 +140,13 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
 
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between bg-stone-50 p-4 rounded-2xl border border-stone-200 text-xs gap-3">
           <div>
-            <span className="text-stone-500 font-medium block">Tên tài khoản đang đăng nhập:</span>
+            <span className="text-stone-500 font-medium block">Tên đăng nhập:</span>
             <strong className="text-indigo-950 text-base font-extrabold block">{userEmail}</strong>
+            {authEmail && (
+              <span className="text-[11px] text-stone-500 font-medium block mt-0.5">
+                Tài khoản Firebase: {authEmail}
+              </span>
+            )}
           </div>
 
           <button
@@ -152,11 +158,6 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
             <LogOut className="w-4 h-4 text-rose-600" />
             <span>Đăng xuất hệ thống</span>
           </button>
-        </div>
-
-        {/* Change Password Form */}
-        <div className="pt-2 border-t border-stone-100">
-          <ChangePasswordCard />
         </div>
       </div>
 
@@ -291,120 +292,5 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
         </div>
       )}
     </div>
-  );
-};
-
-const ChangePasswordCard: React.FC = () => {
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!currentPassword || !newPassword || !confirmPassword) {
-      setMsg({ type: 'error', text: 'Vui lòng nhập đầy đủ các trường mật khẩu.' });
-      return;
-    }
-
-    if (newPassword !== confirmPassword) {
-      setMsg({ type: 'error', text: 'Mật khẩu mới và mật khẩu xác nhận không khớp nhau.' });
-      return;
-    }
-
-    if (newPassword.length < 6) {
-      setMsg({ type: 'error', text: 'Mật khẩu mới phải từ 6 ký tự trở lên.' });
-      return;
-    }
-
-    setIsSubmitting(true);
-    setMsg(null);
-
-    try {
-      await changeCurrentUserPassword(currentPassword, newPassword);
-
-      setMsg({ type: 'success', text: 'Đổi mật khẩu thành công! Hãy ghi nhớ mật khẩu mới của bạn.' });
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-    } catch (err: any) {
-      console.error('[ChangePassword] Error:', err);
-      const code = err?.code || '';
-      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
-        setMsg({ type: 'error', text: 'Mật khẩu hiện tại không chính xác.' });
-      } else {
-        setMsg({ type: 'error', text: err.message || 'Lỗi khi đổi mật khẩu.' });
-      }
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  return (
-    <form onSubmit={handleSubmit} className="space-y-3 pt-2">
-      <h4 className="text-xs font-bold text-stone-700 uppercase tracking-wider flex items-center gap-1.5">
-        <ShieldCheck className="w-4 h-4 text-indigo-600" />
-        <span>Đổi Mật Khẩu Quản Trị</span>
-      </h4>
-
-      {msg && (
-        <div className={`p-3 rounded-xl text-xs font-medium border ${
-          msg.type === 'success' 
-            ? 'bg-emerald-50 border-emerald-200 text-emerald-800' 
-            : 'bg-rose-50 border-rose-200 text-rose-800'
-        }`}>
-          {msg.text}
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div>
-          <label className="block text-[11px] font-bold text-stone-600 mb-1">Mật khẩu hiện tại</label>
-          <input
-            type="password"
-            required
-            value={currentPassword}
-            onChange={e => setCurrentPassword(e.target.value)}
-            placeholder="••••••••"
-            className="w-full px-3 py-2 rounded-xl border border-stone-200 text-xs font-medium focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 outline-none bg-stone-50/50"
-          />
-        </div>
-
-        <div>
-          <label className="block text-[11px] font-bold text-stone-600 mb-1">Mật khẩu mới</label>
-          <input
-            type="password"
-            required
-            value={newPassword}
-            onChange={e => setNewPassword(e.target.value)}
-            placeholder="Mới (>= 6 ký tự)"
-            className="w-full px-3 py-2 rounded-xl border border-stone-200 text-xs font-medium focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 outline-none bg-stone-50/50"
-          />
-        </div>
-
-        <div>
-          <label className="block text-[11px] font-bold text-stone-600 mb-1">Xác nhận mật khẩu mới</label>
-          <input
-            type="password"
-            required
-            value={confirmPassword}
-            onChange={e => setConfirmPassword(e.target.value)}
-            placeholder="Nhập lại mật khẩu mới"
-            className="w-full px-3 py-2 rounded-xl border border-stone-200 text-xs font-medium focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 outline-none bg-stone-50/50"
-          />
-        </div>
-      </div>
-
-      <div className="flex justify-end pt-1">
-        <button
-          type="submit"
-          disabled={isSubmitting}
-          className="bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-xs transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-        >
-          {isSubmitting ? 'Đang lưu...' : 'Lưu mật khẩu mới'}
-        </button>
-      </div>
-    </form>
   );
 };

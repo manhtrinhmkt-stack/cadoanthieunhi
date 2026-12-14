@@ -1,19 +1,28 @@
 import React, { useState } from 'react';
-import { Lock, User, Eye, EyeOff, LogIn, Sparkles, ShieldCheck, Cross } from 'lucide-react';
-import { loginWithUsername } from '../services/firebase';
+import { Lock, User, Eye, EyeOff, LogIn, ShieldCheck, Cross } from 'lucide-react';
+import { loginWithUsername, emailToUsername } from '../services/firebase';
 
 interface LoginViewProps {
-  onLoginSuccess: (user: { username: string; displayName?: string }) => void;
+  onLoginSuccess: (user: { username: string; displayName?: string; email?: string }) => void;
 }
 
 export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const [username, setUsername] = useState(() => {
-    return localStorage.getItem('cantus_saved_username') || '';
+    try {
+      const saved = localStorage.getItem('cantus_saved_username') || '';
+      return saved ? emailToUsername(saved) : '';
+    } catch {
+      return '';
+    }
   });
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(() => {
-    return localStorage.getItem('cantus_remember_me') !== 'false';
+    try {
+      return localStorage.getItem('cantus_remember_me') !== 'false';
+    } catch {
+      return true;
+    }
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -32,12 +41,23 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       const user = await loginWithUsername(username, password, rememberMe);
       onLoginSuccess(user);
     } catch (err: any) {
-      console.error('[Login] Authentication error:', err);
       const code = err?.code || '';
       const msg = err?.message || '';
+      const isExpectedAuthError =
+        code === 'auth/user-not-found' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/invalid-credential' ||
+        code === 'auth/invalid-email' ||
+        code === 'auth/too-many-requests';
+
+      if (isExpectedAuthError) {
+        console.warn('[Login] Invalid credentials or rate limited:', code);
+      } else {
+        console.error('[Login] Unexpected authentication error:', err);
+      }
 
       if (code === 'auth/operation-not-allowed' || msg.includes('PASSWORD_LOGIN_DISABLED')) {
-        setErrorMsg('Dự án Firebase chưa bật tính năng Email/Password. Vui lòng vào Firebase Console -> Authentication -> Sign-in method -> Bật "Email/Password".');
+        setErrorMsg('Dự án Firebase chưa bật tính năng Email/Password. Vui lòng vào Firebase Console → Authentication → Sign-in method → Bật "Email/Password".');
       } else if (
         code === 'auth/user-not-found' ||
         code === 'auth/wrong-password' ||
@@ -46,7 +66,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       ) {
         setErrorMsg('Tên đăng nhập hoặc mật khẩu không chính xác.');
       } else if (code === 'auth/too-many-requests') {
-        setErrorMsg('Đăng nhập thất bại quá nhiều lần. Vui lòng thử lại sau ít phút.');
+        setErrorMsg('Đăng nhập thất bại quá nhiều lần. Vui lòng chờ vài phút rồi thử lại.');
       } else {
         setErrorMsg(msg || 'Không thể kết nối tới dịch vụ xác thực Firebase.');
       }
@@ -82,8 +102,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
         <form onSubmit={handleSubmit} className="space-y-5 relative z-10">
           
           {errorMsg && (
-            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700 flex items-center gap-2 animate-shake">
-              <span className="w-2 h-2 rounded-full bg-red-500 shrink-0" />
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700 flex items-start gap-2 animate-shake">
+              <span className="w-2 h-2 rounded-full bg-red-500 shrink-0 mt-1" />
               <span>{errorMsg}</span>
             </div>
           )}
@@ -103,7 +123,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                 type="text"
                 required
                 autoComplete="username"
-                placeholder="Nhập tên đăng nhập"
+                placeholder="Nhập tên đăng nhập (VD: admin)"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 className="w-full pl-10 pr-4 py-3 rounded-xl border border-stone-300 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/20 bg-stone-50/50 text-slate-900 text-sm font-medium transition-all outline-none"
