@@ -1,12 +1,12 @@
 {
-  "projectId": "alert-topic-f3kqt",
-  "appId": "1:342498053545:web:f87ba7b9a84a6c519a88b8",
-  "apiKey": "AIzaSyA5FS4PlVEjLXfvvFVHYF3xxoqdI0i2yl8",
-  "authDomain": "alert-topic-f3kqt.firebaseapp.com",
+  "projectId": "cadoanthieunhi-9e143",
+  "appId": "1:26040333560:web:8ef53909d80ebec7eff70d",
+  "apiKey": "AIzaSyAA78Eo3XnZP5DuB-zGTgzlOxFQ__PTgb8",
+  "authDomain": "cadoanthieunhi-9e143.firebaseapp.com",
   "firestoreDatabaseId": "ai-studio-cantusqunlthnhca-d4ab67b4-ae77-43d7-bbc4-364cc8f672cd",
-  "storageBucket": "alert-topic-f3kqt.firebasestorage.app",
-  "messagingSenderId": "342498053545",
+  "storageBucket": "cadoanthieunhi-9e143.firebasestorage.app",
+  "messagingSenderId": "26040333560",
   "measurementId": "",
-  "oAuthClientId": "342498053545-412tq4g23hjbhvbrjlfabuv0h6v7elmu.apps.googleusercontent.com",
+  "oAuthClientId": "26040333560-q2k0l8fu62or4tfaookt3hk5n0b0um24.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

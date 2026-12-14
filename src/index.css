@@ -13,19 +13,30 @@
     }
   }
   body {
-    font-family: 'Be Vietnam Pro', 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family: 'Inter', 'Montserrat', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     color: #1e293b;
     line-height: 1.55;
+    font-weight: 400;
+    -webkit-font-smoothing: antialiased;
   }
 
-  /* Clear, legible font weights for Vietnamese text */
-  b, strong {
-    font-weight: 700;
+  /* Balanced, professional, crisp font weights */
+  .font-normal {
+    font-weight: 400;
+  }
+  .font-medium {
+    font-weight: 500;
+  }
+  .font-semibold {
+    font-weight: 600;
   }
   .font-bold {
     font-weight: 700;
   }
-  .font-extrabold, .font-black {
+  .font-extrabold {
+    font-weight: 750;
+  }
+  .font-black {
     font-weight: 800;
   }
 }
